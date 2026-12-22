@@ -5,56 +5,12 @@ Scans a project folder and outputs the directory structure in markdown format.
 """
 
 import os
+import sys
 import argparse
 import fnmatch
 from pathlib import Path
 
-def parse_gitignore(gitignore_path):
-    """Parse .gitignore file and return list of patterns."""
-    patterns = []
-    try:
-        with open(gitignore_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                # Skip empty lines and comments
-                if line and not line.startswith('#'):
-                    patterns.append(line)
-    except (FileNotFoundError, PermissionError):
-        pass
-    return patterns
-
-def should_ignore(item_path, base_path, ignore_patterns, gitignore_patterns):
-    """Check if a file/folder should be ignored based on patterns."""
-    name = item_path.name
-    
-    # Check hardcoded patterns
-    if any(pattern in name or name.startswith(pattern) for pattern in ignore_patterns):
-        return True
-    
-    # Check gitignore patterns
-    for pattern in gitignore_patterns:
-        # Get relative path from project root
-        try:
-            rel_path = item_path.relative_to(base_path)
-            rel_path_str = str(rel_path)
-            
-            # Handle different gitignore pattern types
-            if pattern.endswith('/'):
-                # Directory pattern
-                if item_path.is_dir() and (fnmatch.fnmatch(name, pattern[:-1]) or 
-                                         fnmatch.fnmatch(rel_path_str, pattern[:-1])):
-                    return True
-            else:
-                # File or directory pattern
-                if (fnmatch.fnmatch(name, pattern) or 
-                    fnmatch.fnmatch(rel_path_str, pattern) or
-                    fnmatch.fnmatch(rel_path_str, f"*/{pattern}")):
-                    return True
-        except ValueError:
-            # item_path is not relative to base_path
-            continue
-    
-    return False
+from ai_context_generator import load_gitignore_patterns, should_ignore
 
 def is_folder_only(item_path, base_path, folder_only_patterns):
     """Check if a folder should show only its name, not contents."""
@@ -219,14 +175,7 @@ def main():
     # Parse .gitignore files
     gitignore_patterns = []
     if not args.no_gitignore:
-        # Look for .gitignore in project root
-        gitignore_path = project_path / '.gitignore'
-        gitignore_patterns = parse_gitignore(gitignore_path)
-        
-        # Also check for global .gitignore
-        global_gitignore = Path.home() / '.gitignore_global'
-        if global_gitignore.exists():
-            gitignore_patterns.extend(parse_gitignore(global_gitignore))
+        gitignore_patterns = load_gitignore_patterns(project_path)
     
     # Generate tree
     print(f"Scanning: {project_path}")
@@ -256,6 +205,8 @@ def main():
             print(f"Error writing to file: {e}")
             return 1
     else:
+        # Windows consoles and pipes often default to a codepage without box characters
+        sys.stdout.reconfigure(encoding='utf-8')
         print("\n" + output_content)
     
     return 0

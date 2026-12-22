@@ -4,11 +4,21 @@ AI Context Generator
 Exports all project files for AI context while respecting .gitignore patterns.
 """
 
-import os
 import argparse
 import fnmatch
+import re
 from pathlib import Path
 from datetime import datetime
+
+# Matched against the whole file or folder name, never as a substring.
+DEFAULT_IGNORE_PATTERNS = frozenset({
+    '__pycache__', '.vscode', '.idea', '.git',
+    '.DS_Store', 'venv', 'env', '.venv', 'dist', 'build',
+    '.pytest_cache', '.coverage', '*.pyc', '*.pyo', '*.pyd',
+    'Thumbs.db', 'node_modules', '.next', '.nuxt',
+    '*.log', '*.tmp', '*.temp', '*.cache',
+    '.env', '.env.*',  # secrets stay out even with --include-hidden
+})
 
 def parse_gitignore(gitignore_path):
     """Parse .gitignore file and return list of patterns."""
@@ -24,52 +34,53 @@ def parse_gitignore(gitignore_path):
         pass
     return patterns
 
+def _path_regex(pattern):
+    """Translate a .gitignore path pattern. A single * stops at a slash."""
+    wildcards = {'**/': '(?:.*/)?', '/**': '/.*', '*': '[^/]*', '?': '[^/]'}
+    parts = re.split(r'(\*\*/|/\*\*$|\*|\?)', pattern)
+    return ''.join(wildcards.get(part, re.escape(part)) for part in parts)
+
+def matches_gitignore(item_path, base_path, patterns):
+    """Apply .gitignore rules in order, so a later rule (or !rule) wins."""
+    rel_path = item_path.relative_to(base_path).as_posix()
+    ignored = False
+    for pattern in patterns:
+        negated = pattern.startswith('!')
+        rule = pattern[1:] if negated else pattern
+        if rule.endswith('/'):
+            if not item_path.is_dir():
+                continue
+            rule = rule.rstrip('/')
+        if '/' in rule:
+            # A slash ties the rule to the project root.
+            matched = re.fullmatch(_path_regex(rule.lstrip('/')), rel_path)
+        else:
+            matched = fnmatch.fnmatch(item_path.name, rule)
+        if matched:
+            ignored = not negated
+    return ignored
+
 def should_ignore(item_path, base_path, ignore_patterns, gitignore_patterns):
     """Check if a file/folder should be ignored based on patterns."""
-    name = item_path.name
-    
-    # Always ignore .git directory
-    if name == '.git':
+    if item_path.name == '.git':
         return True
-    
-    # Check hardcoded patterns
-    if any(pattern in name or name.startswith(pattern) for pattern in ignore_patterns):
+    if any(fnmatch.fnmatch(item_path.name, pattern) for pattern in ignore_patterns):
         return True
-    
-    # Check gitignore patterns - this is crucial for node_modules etc.
-    for pattern in gitignore_patterns:
-        try:
-            rel_path = item_path.relative_to(base_path)
-            rel_path_str = str(rel_path)
-            
-            # Handle different gitignore pattern types
-            if pattern.endswith('/'):
-                # Directory pattern like "node_modules/"
-                pattern_name = pattern[:-1]
-                if item_path.is_dir() and (fnmatch.fnmatch(name, pattern_name) or 
-                                         fnmatch.fnmatch(rel_path_str, pattern_name)):
-                    return True
-                # Also check if any parent directory matches
-                for parent in item_path.parents:
-                    try:
-                        parent_rel = parent.relative_to(base_path)
-                        if fnmatch.fnmatch(parent.name, pattern_name) or fnmatch.fnmatch(str(parent_rel), pattern_name):
-                            return True
-                    except ValueError:
-                        continue
-            else:
-                # File or directory pattern
-                if (fnmatch.fnmatch(name, pattern) or 
-                    fnmatch.fnmatch(rel_path_str, pattern) or
-                    fnmatch.fnmatch(rel_path_str, f"*/{pattern}") or
-                    any(fnmatch.fnmatch(str(parent.relative_to(base_path)), pattern) 
-                        for parent in item_path.parents 
-                        if parent != base_path)):
-                    return True
-        except ValueError:
-            continue
-    
-    return False
+    return matches_gitignore(item_path, base_path, gitignore_patterns)
+
+def build_ignore_patterns(include_hidden=False, extra_ignore=None):
+    """Combine the default patterns with the user's own."""
+    patterns = set(DEFAULT_IGNORE_PATTERNS)
+    if not include_hidden:
+        patterns.add('.*')
+    if extra_ignore:
+        patterns.update(pattern.strip() for pattern in extra_ignore.split(','))
+    return patterns
+
+def load_gitignore_patterns(project_path):
+    """Read the global .gitignore, then the project's, so the project wins."""
+    return (parse_gitignore(Path.home() / '.gitignore_global')
+            + parse_gitignore(Path(project_path) / '.gitignore'))
 
 def is_text_file(file_path):
     """Check if a file is likely to be a text file suitable for AI context."""
@@ -257,36 +268,14 @@ def main():
         print(f"Error: Path '{args.path}' is not a directory")
         return 1
     
-    # Setup ignore patterns - focused on AI context needs
-    ignore_patterns = {
-        '__pycache__', '.vscode', '.idea', '.git',
-        '.DS_Store', 'venv', 'env', '.venv', 'dist', 'build',
-        '.pytest_cache', '.coverage', '*.pyc', '*.pyo', '*.pyd',
-        'Thumbs.db', 'node_modules', '.next', '.nuxt',
-        '*.log', '*.tmp', '*.temp', '*.cache'
-    }
-    
-    # Hidden files are usually not needed for AI context
-    if not args.include_hidden:
-        ignore_patterns.add('.*')
-    
-    if args.extra_ignore:
-        ignore_patterns.update(pattern.strip() for pattern in args.extra_ignore.split(','))
+    ignore_patterns = build_ignore_patterns(args.include_hidden, args.extra_ignore)
     
     # Parse skip folders
     skip_folders = []
     if args.skip_folders:
         skip_folders = [pattern.strip() for pattern in args.skip_folders.split(',')]
     
-    # Parse .gitignore files - this is crucial for respecting project ignore rules
-    gitignore_patterns = []
-    gitignore_path = project_path / '.gitignore'
-    gitignore_patterns = parse_gitignore(gitignore_path)
-    
-    # Also check for global .gitignore
-    global_gitignore = Path.home() / '.gitignore_global'
-    if global_gitignore.exists():
-        gitignore_patterns.extend(parse_gitignore(global_gitignore))
+    gitignore_patterns = load_gitignore_patterns(project_path)
     
     # Collect files
     print(f"Scanning: {project_path}")
@@ -303,6 +292,10 @@ def main():
         skip_folders
     )
     
+    # Leave out the result of an earlier run
+    output_path = Path(args.output)
+    files = [f for f in files if f['path'].resolve() != output_path.resolve()]
+    
     if not files:
         print("No files found to export. Check your ignore patterns.")
         return 1
@@ -310,8 +303,6 @@ def main():
     print(f"Found {len(files)} text files for AI context")
     
     # Export for AI
-    output_path = Path(args.output)
-    
     try:
         export_for_ai(files, output_path, include_tree=not args.no_tree)
         print(f"AI context exported to: {output_path}")

@@ -15,8 +15,8 @@ import tempfile
 
 # Try to import the existing modules
 try:
-    from ai_context_generator import main as ai_context_main, collect_files, export_for_ai, parse_gitignore
-    from project_tree_generator import main as tree_main, generate_tree, parse_gitignore as tree_parse_gitignore
+    from ai_context_generator import main as ai_context_main, build_ignore_patterns, collect_files, export_for_ai, parse_gitignore
+    from project_tree_generator import main as tree_main, generate_tree
     MODULES_AVAILABLE = True
 except ImportError:
     MODULES_AVAILABLE = False
@@ -636,19 +636,9 @@ class AIContextGeneratorGUI:
             output_file = self.context_output_file.get()
             
             # Setup parameters
-            ignore_patterns = {
-                '__pycache__', '.vscode', '.idea', '.git',
-                '.DS_Store', 'venv', 'env', '.venv', 'dist', 'build',
-                '.pytest_cache', '.coverage', '*.pyc', '*.pyo', '*.pyd',
-                'Thumbs.db', 'node_modules', '.next', '.nuxt',
-                '*.log', '*.tmp', '*.temp', '*.cache'
-            }
-            
-            if not self.include_hidden.get():
-                ignore_patterns.add('.*')
-            
-            if self.extra_ignore.get():
-                ignore_patterns.update(pattern.strip() for pattern in self.extra_ignore.get().split(','))
+            ignore_patterns = build_ignore_patterns(
+                self.include_hidden.get(), self.extra_ignore.get()
+            )
             
             skip_folders = []
             if self.skip_folders.get():
@@ -791,7 +781,7 @@ class AIContextGeneratorGUI:
             # Parse gitignore
             gitignore_patterns = []
             if not self.no_gitignore.get():
-                gitignore_patterns = tree_parse_gitignore(project_path / '.gitignore')
+                gitignore_patterns = parse_gitignore(project_path / '.gitignore')
             
             # Generate tree
             self.log_output("🌳 Building directory tree...")
